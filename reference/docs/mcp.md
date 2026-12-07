@@ -189,3 +189,17 @@ This also means a fresh checkout — a CI runner, a new clone — starts with no
 state, so `--check` there fails closed with REVIEW until a scan has run in that
 environment. That is the intended answer: the gate reports what *this*
 installation has audited, and a pull request cannot supply the audit.
+
+## Copilot-backed scans
+
+The Mantis sidecar accepts the same Copilot model IDs as the CLI. Configure the
+reference environment and authenticate as described in the
+[Copilot model provider guide](../README.md#copilot-model-provider). Pass
+`model="copilot/<model-id>"` to `mantis_scan_change`, or configure the model in
+the existing Mantis workflow overlay.
+
+MCP background scans remain static-only and retain their existing budgets and
+tool restrictions. Run dynamic reproduction and patch verification through the
+normal Mantis CLI with a prepared isolated environment. The Copilot provider
+shares that CLI's ADK pipeline and persistent knowledge; it does not create a
+second notes-review workflow.

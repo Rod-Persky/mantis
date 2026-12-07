@@ -429,7 +429,8 @@ def run_session_inproc(spec: Dict[str, Any]) -> Dict[str, Any]:
 
     _, llm_kwargs = get_llm_kwargs(model_id=model_id or None, reasoning_effort=spec.get("reasoning_effort") or None,
                                    default_timeout=PROPOSER_LLM_TIMEOUT_SECONDS)
-    llm_kwargs.setdefault("max_tokens", proposer_max_output_tokens(llm_kwargs.get("model") or model_id))
+    if not str(llm_kwargs.get("model") or model_id).startswith("copilot/"):
+        llm_kwargs.setdefault("max_tokens", proposer_max_output_tokens(llm_kwargs.get("model") or model_id))
     budget: Dict[str, int] = {}
     touched: List[str] = []
     tools = make_context_tools(context_root, surface_ok, touched, read_only=read_only, budget=budget)

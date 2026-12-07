@@ -74,6 +74,92 @@ to create fewer vulnerabilities. To try it manually you can run the script:
 .venv/bin/python3 scripts/advise.py --file path/to/file.py   # query accumulated knowledge
 ```
 
+### Copilot model provider
+
+The official `microsoft-copilot-sdk` package is pinned in the reference
+requirements. Install those requirements normally. Prepare its matching runtime
+and authenticate through the documented Copilot CLI flow:
+
+```bash
+.venv/bin/python -m copilot download-runtime
+copilot login
+.venv/bin/python scripts/configure.py --list-copilot-models
+```
+
+Model discovery checks authentication and lists available models without running
+inference. The default model can remain unknown until the runtime performs its
+first inference. Select `copilot/default` to use that default, or select an
+exact ID from the catalog:
+
+```bash
+# Save the provider choice in the existing local configuration overlay.
+.venv/bin/python scripts/configure.py --model copilot/default --sandbox static-only
+
+# Check credentials and model availability; --probe also performs paid inference.
+.venv/bin/python scripts/configure.py --test --probe
+
+# Override the model for one campaign.
+./run.sh /path/to/repo --model copilot/claude-sonnet-5.5 --sandbox static-only
+```
+
+With `copilot/default`, the provider pins later requests in that process to the
+first reported model. ADK response events record the model version. Use an exact
+model ID when saving configuration or resuming a campaign if model identity must
+remain stable across processes. Supported reasoning efforts and model access
+come from the authenticated catalog. No Google, Anthropic, or OpenAI API key is
+required for the Copilot route.
+
+Per-stage reasoning levels in the shipped workflow are hints. When the selected
+model cannot honor a hint, Mantis logs a warning and uses the model's default.
+An unsupported reasoning level explicitly selected with the CLI or environment
+is rejected.
+
+Copilot inference uses the same ADK graph, canonical skills, tools, structured
+verdicts, database, budgets, and resume logic as other providers. Each inference
+uses an isolated SDK session containing only the current ADK conversation.
+Capture-only terminal tool handlers return native tool requests to ADK; ADK
+executes the real operations through its existing wrappers. SDK built-in host
+tools, automatic repository instructions, hooks, and skills are disabled.
+
+The transport supports text, function calls, structured output, synchronous
+completion, and asynchronous text streaming. Tool arguments are released only
+after validation. Synchronous streams are buffered. Images and other non-text
+content, custom API endpoints, forced tool selection, and per-response output
+caps are rejected explicitly. Run-level token and time budgets remain available.
+Copilot token counts include cached input; Mantis applies its configured cache
+discount once. Copilot credits are separate from token counts and are not a
+currency estimate.
+
+Dynamic reproduction and patch verification still require an existing supported
+sandbox with a target-ready image. Configure that image with
+`scripts/configure.py --sandbox microsandbox --image <prepared-image>` or the
+corresponding supported backend. The image must already contain the target's
+toolchain and dependencies because execution is networkless. Do not run
+generated target code on the host when isolation is unavailable.
+
+**Validation status:** authenticated checks have exercised native tool handoff,
+parallel calls, ADK structured output (`CopilotLiveTest`), a complete clean
+static pipeline with persisted sessions and resumption, and a bounded
+Copilot-backed Microsandbox campaign (`fd1b1f6a-ccd7-4e7d-91b4-95ec4ad96b5b`)
+with `--resume` on the `tacacsrs-agentd` dependency scope. Offline provider
+tests (`tests.test_copilot_provider`) and controlled dynamic workflow tests
+(`tests.test_copilot_workflow`, including real networkless microVM execution)
+pass. Campaign `fd1b1f6a-ccd7-4e7d-91b4-95ec4ad96b5b` was resumed twice and
+completed `critic`, `reproducer`, `calibrator`, `reflector`, and `reporter`. Its
+`reproducer` ran no sandbox commands and recorded `failed_repro`, and `patcher`
+did not run. A later file-by-file campaign on the same target
+(`3ead9983-438f-4c38-994a-927c81be7cc0`) paused at its 20,000,000-token budget
+with 335 of 574 source-file campaigns complete, then finished the remaining 239
+after a resume with a 40,000,000-token budget. Neither pass recorded a request
+retry or a rate-limit retry.
+
+For offline provider/workflow tests and an optional paid ADK round trip:
+
+```bash
+.venv/bin/python -m unittest tests.test_copilot_provider tests.test_copilot_workflow
+MANTIS_COPILOT_E2E=1 .venv/bin/python -m unittest tests.test_copilot_provider.CopilotLiveTest
+```
+
 ### Secure Development Loop (MCP Server)
 
 [`scripts/mcp_server.py`](scripts/mcp_server.py) serves Mantis to MCP-capable

@@ -43,6 +43,9 @@ secure software in the new AI era of software development.
 - **Python**: **3.12 – 3.14** with `venv` (on Debian/Ubuntu:
   `sudo apt install python3-venv`).
 - **LLM credentials** (pick one):
+  - **GitHub Copilot**: authenticate with `copilot login`, then select
+    `--model copilot/default` or `--model copilot/<model-id>`. Mantis uses the
+    official Copilot SDK; no other model provider's credentials are required.
   - **Vertex AI**: `gcloud auth application-default login` (with an active GCP
     project or `export GOOGLE_CLOUD_PROJECT=<project-id>`)
   - **Gemini API**: `export GEMINI_API_KEY=...`
@@ -157,6 +160,32 @@ path via `--db`):
 
 See [reference/README.md](reference/README.md) for the complete CLI reference,
 scan modes, sandboxes, and Harness² evolution loop.
+
+### GitHub Copilot
+
+The reference harness includes the Copilot Python SDK. Copilot supplies
+inference; ADK continues to run the existing graph, tools, evidence gates, and
+persistent sessions. The SDK uses its matching runtime, which can differ from
+your installed interactive CLI.
+
+```bash
+cd reference
+.venv/bin/python -m copilot download-runtime
+.venv/bin/python scripts/configure.py --list-copilot-models
+./run.sh /path/to/repo --model copilot/default --sandbox static-only
+```
+
+`copilot/default` lets the runtime select the first model and pins subsequent
+requests in that process to the reported model ID. Use an explicit
+`copilot/<model-id>` for reproducible campaigns and resumes. Model availability
+depends on your account and organization policy. SDK requests consume Copilot
+usage; Mantis's token budget is not a monetary or Copilot-credit cap.
+
+The example explicitly selects static analysis. Dynamic reproduction and patch
+verification require a configured isolated sandbox with the target's toolchain
+and dependencies. Copilot authentication does not provide that environment. See
+[the Copilot reference guide](reference/README.md#copilot-model-provider) for
+configuration, limitations, and validation status.
 
 ## Overview of Mantis
 

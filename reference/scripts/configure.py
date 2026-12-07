@@ -802,7 +802,8 @@ def _probe_llm_reachability(
     )
 
     call_kwargs = dict(kwargs)
-    call_kwargs["max_tokens"] = max_tokens
+    if not resolved_model.startswith("copilot/"):
+        call_kwargs["max_tokens"] = max_tokens
     call_kwargs["timeout"] = timeout
     call_kwargs["model"] = resolved_model
     _strip_empty_injection_points(call_kwargs)
@@ -872,7 +873,25 @@ def _check_single_llm_preflight(
     except Exception as e:
         return False, f"LLM Configuration Error: {e}"
 
-    if resolved_model.startswith("vertex_ai/openai/"):
+    if resolved_model.startswith("copilot/"):
+        try:
+            from core.copilot_provider import inspect_models
+
+            catalog = inspect_models()
+            available = {entry["id"]: entry for entry in catalog["models"]}
+            selected = available.get(resolved_model.removeprefix("copilot/"))
+            if selected is None and resolved_model != "copilot/default":
+                return False, f"Copilot model is unavailable: {resolved_model}. Use --list-copilot-models."
+            if selected and (selected.get("policy") or {}).get("state") == "disabled":
+                return False, f"Copilot model is disabled by account policy: {resolved_model}."
+            reasoning_hint = (kwargs.get("metadata") or {}).get("mantis_copilot_reasoning_hint")
+            if effort and not reasoning_hint and selected is not None and effort not in selected["reasoning_efforts"]:
+                return False, f"Unsupported Copilot reasoning effort {effort!r}: {selected['reasoning_efforts']}"
+        except (ImportError, OSError, RuntimeError, ValueError) as exc:
+            return False, f"Copilot preflight failed: {exc}"
+        static_msg = f"Copilot SDK authenticated (Model: {resolved_model})."
+
+    elif resolved_model.startswith("vertex_ai/openai/"):
         proj = kwargs.get("vertex_project")
         if not proj or is_placeholder(proj):
             if not api_base:
@@ -955,7 +974,7 @@ def _check_llm_preflight(
     return True, "; ".join(checked_msgs)
 
 
-_PINNED_RUNTIME_PACKAGES = ("google-adk", "litellm")
+_PINNED_RUNTIME_PACKAGES = ("google-adk", "litellm", "microsoft-copilot-sdk")
 
 
 def check_pinned_dependencies(requirements_path: Optional[str] = None) -> Tuple[bool, str]:
@@ -1003,7 +1022,7 @@ def check_pinned_dependencies(requirements_path: Optional[str] = None) -> Tuple[
             + f". Reinstall with: pip install --require-hashes -r {req} "
             "(failures inside google.adk on a stale install are not Mantis bugs)."
         )
-    return True, "installed google-adk and litellm match requirements.txt"
+    return True, "installed runtime packages match requirements.txt"
 
 
 async def run_preflight_checks_async(
@@ -1801,6 +1820,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Default LLM model (e.g. gemini-3.8-flash, vertex_ai/claude-opus-5, openai/my-model)",
     )
     parser.add_argument("--api-base", type=str, help="Custom LLM API Base URL")
+    parser.add_argument("--list-copilot-models", action="store_true", help="List authenticated Copilot models without running inference")
     parser.add_argument(
         "--reasoning-effort",
         type=str,
@@ -1852,6 +1872,16 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
+
+    if args.list_copilot_models:
+        try:
+            from core.copilot_provider import inspect_models
+
+            print(json.dumps(inspect_models(), indent=2))
+            return 0
+        except (ImportError, OSError, RuntimeError, ValueError) as exc:
+            print(f"Copilot model discovery failed: {exc}", file=sys.stderr)
+            return 1
 
     target_wf = find_workflow_json(args.workflow)
     save_tracked = bool(args.save_tracked)

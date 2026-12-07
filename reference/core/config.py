@@ -4925,6 +4925,11 @@ def get_llm_kwargs(
     """Resolves the LLM mapping details cleanly with precedence: global_override > MANTIS_MODEL > node > MODEL_ID > default."""
     validate_llm_env_vars()
     resolved_model = resolve_model_id(model_id, default_model, global_model_override)
+    if resolved_model.startswith("copilot/"):
+        from core.copilot_provider import register, resolve_model
+
+        register()
+        resolved_model = resolve_model(resolved_model)
     resolved_api_base = api_base or os.environ.get("LLM_API_BASE") or default_api_base
     env_timeout = _parse_env_number(
         ("LLM_TIMEOUT", "MANTIS_TIMEOUT", "LLM_REQUEST_TIMEOUT"), min_val=0.001
@@ -4938,6 +4943,27 @@ def get_llm_kwargs(
         raw_timeout = default_request_timeout(resolved_model, effort)
 
     llm_kwargs = {"model": resolved_model}
+    if resolved_model.startswith("copilot/"):
+        if resolved_api_base:
+            raise ConfigValidationError("Copilot SDK uses its authenticated account; --api-base is unsupported.")
+        if _parse_env_number(("LLM_MAX_TOKENS", "MANTIS_MAX_TOKENS"), as_int=True, min_val=1) is not None:
+            raise ConfigValidationError("Copilot SDK cannot set a per-response output cap; use --token-budget for the run.")
+        if raw_timeout is not None:
+            try:
+                timeout_val = float(raw_timeout)
+                if not 0 < timeout_val < float("inf"):
+                    raise ValueError("timeout must be positive and finite")
+            except (ValueError, TypeError) as exc:
+                raise ConfigValidationError(f"Invalid timeout value {raw_timeout!r}.") from exc
+            llm_kwargs["timeout"] = timeout_val
+        if effort:
+            llm_kwargs["reasoning_effort"] = str(effort).lower().strip()
+            llm_kwargs["allowed_openai_params"] = ["reasoning_effort"]
+            llm_kwargs["metadata"] = {
+                "mantis_copilot_reasoning_hint": not bool(explicit_reasoning_effort or env_reasoning_effort),
+            }
+        llm_kwargs["cache_control_injection_points"] = []
+        return resolved_model, llm_kwargs
     if resolved_api_base:
         llm_kwargs["api_base"] = resolved_api_base
         if _is_discard_loopback_api_base(resolved_api_base):
