@@ -31,7 +31,7 @@ import tarfile
 from pathlib import Path
 from typing import List, Tuple, Union
 
-from .static_env import PROTECTED_METADATA_FILES, PROTECTED_VCS_DIRS
+from ._constants import PROTECTED_METADATA_FILES, PROTECTED_VCS_DIRS
 
 MAX_STAGING_FILES = 50_000
 MAX_STAGING_BYTES = 512 * 1024 * 1024
@@ -103,7 +103,7 @@ def get_vetted_staging_files(target_path: Union[str, Path]) -> List[Tuple[Path, 
 
     if os.path.isfile(target_str):
         fname = os.path.basename(target_str)
-        if fname in PROTECTED_METADATA_FILES or fname in PROTECTED_VCS_DIRS:
+        if fname.lower() in PROTECTED_METADATA_FILES or fname.lower() in PROTECTED_VCS_DIRS:
             return []
         try:
             if os.lstat(target_str).st_nlink > 1:
@@ -120,15 +120,15 @@ def get_vetted_staging_files(target_path: Union[str, Path]) -> List[Tuple[Path, 
             # Prune VCS directories and symlinked directories immediately
             dirs[:] = [
                 d for d in dirs
-                if d not in PROTECTED_VCS_DIRS and not os.path.islink(os.path.join(root, d))
+                if d.lower() not in PROTECTED_VCS_DIRS and not os.path.islink(os.path.join(root, d))
             ]
 
             for file in files:
-                if file in PROTECTED_METADATA_FILES:
+                if file.lower() in PROTECTED_METADATA_FILES:
                     continue
                 # A gitdir pointer (".git" holding "gitdir: /elsewhere") is a regular
                 # FILE, so the directory denylist above never sees it. Prune by name.
-                if file in PROTECTED_VCS_DIRS:
+                if file.lower() in PROTECTED_VCS_DIRS:
                     continue
 
                 src_file = os.path.join(root, file)
@@ -160,7 +160,7 @@ def get_vetted_staging_files(target_path: Union[str, Path]) -> List[Tuple[Path, 
 
                 rel_file = os.path.relpath(src_file, target_str).replace("\\", "/")
                 # Ensure relative path cannot escape via ../
-                if rel_file.startswith("..") or "/../" in f"/{rel_file}/":
+                if rel_file == ".." or rel_file.startswith("../") or "/../" in f"/{rel_file}/":
                     continue
 
                 vetted.append((Path(real_src), rel_file))

@@ -120,6 +120,40 @@ class HelpersTest(unittest.TestCase):
         vg.VertexGeminiConfig._process_candidates(max_candidates, stream_max, {})
         self.assertIsNone(continuation_token_of(stream_max))
 
+    def test_process_candidates_forwards_extra_litellm_kwargs(self):
+        # LiteLLM 1.109+ passes new kwargs (e.g. thought_signature_in_tool_call_id)
+        # into VertexGeminiConfig._process_candidates; our wrapper must forward them.
+        from litellm.llms.vertex_ai.gemini import vertex_and_google_ai_studio_gemini as vg
+
+        seen: dict = {}
+
+        def fake_original(candidates, model_response, standard_optional_params, *args, **kwargs):
+            seen["args"] = args
+            seen["kwargs"] = kwargs
+            msg = Message(content="ok", role="assistant")
+            model_response.choices = [Choices(finish_reason="length", index=0, message=msg)]
+            return model_response
+
+        with mock.patch.object(vg.VertexGeminiConfig, "_process_candidates", staticmethod(fake_original)):
+            C._install_gemini_continuation_patch()
+            resp = ModelResponse(choices=[])
+            candidates = [{
+                "content": {"role": "model", "parts": [{"text": "ok"}]},
+                "finishReason": "CONTINUATION",
+                "continuationToken": "VE9L",
+                "index": 0,
+            }]
+            vg.VertexGeminiConfig._process_candidates(
+                candidates,
+                resp,
+                {},
+                0,
+                thought_signature_in_tool_call_id=True,
+            )
+            self.assertEqual(seen["args"], (0,))
+            self.assertEqual(seen["kwargs"], {"thought_signature_in_tool_call_id": True})
+            self.assertEqual(continuation_token_of(resp), "VE9L")
+
     def test_native_litellm_choice_native_finish_reason_is_recognized_and_cleared_on_merge(self):
         # LiteLLM 1.108+ populates continuation_token on Message and native_finish_reason on Choices.
         msg = Message(content=None, role="assistant")
@@ -245,6 +279,21 @@ class WholeResponseTest(unittest.TestCase):
         out, calls, err = self._run(script)
         self.assertEqual(len(calls), 2, "segment two fits (700+200 < 1000); a third would not (700+400)")
         self.assertEqual(out.choices[0].finish_reason, "length")
+        self.assertIn("token budget would be exceeded", err)
+
+    def test_a_campaign_scope_is_judged_against_the_runs_total(self):
+        from core.budget import BudgetConfig, BudgetController, CampaignBudgetScope
+        from core.context import RunContext, current_run_context
+
+        run = BudgetController(BudgetConfig(max_tokens=1_000), run_id="r")
+        run.accumulated_tokens = 950  # earlier campaigns; this campaign's own counters are 0
+        scope = CampaignBudgetScope(run)
+        token = current_run_context.set(RunContext(jail_dir="", db_path="", budget_controller=scope))
+        self.addCleanup(current_run_context.reset, token)
+        script = [whole(finish="length", token="T1", raw="CONTINUATION", prompt=40, completion=40),
+                  whole(text="never", finish="stop")]
+        out, calls, err = self._run(script)
+        self.assertEqual(len(calls), 1, "950 + 80 would pass 1000 for the run")
         self.assertIn("token budget would be exceeded", err)
 
     def test_a_max_tokens_stop_is_not_continued(self):

@@ -105,6 +105,14 @@ class BackfillTest(unittest.TestCase):
         record_artifact(self.db, RUN, "plan", "workspace/plan", "x", metadata={"snapshot_id": "not a commit"})
         self.assertEqual(run_snapshot_ids(self.db), {RUN: self.commit})
 
+    def test_a_git_prefixed_snapshot_id_is_the_commit(self):
+        # Mantis records snapshot ids as "git:<hex>", not as a bare hash.
+        record_artifact(self.db, RUN, "summary", "workspace/kb/summary.md", "x",
+                        metadata={"resource": self.files["a"], "snapshot_id": f"git:{self.commit}"})
+        record_artifact(self.db, "tree-run", "summary", "workspace/kb/summary.md", "x",
+                        metadata={"snapshot_id": "tree:" + "a" * 40})
+        self.assertEqual(run_snapshot_ids(self.db), {RUN: self.commit})
+
     def test_backfill_from_the_recorded_commit_sees_a_later_edit(self):
         record_artifact(self.db, RUN, "summary", "workspace/kb/summary.md", "x",
                         metadata={"resource": self.files["a"], "snapshot_id": self.commit})
@@ -123,6 +131,16 @@ class BackfillTest(unittest.TestCase):
         again = backfill_coverage(self.db, self.repo, files)
         self.assertEqual(again["backfilled"], [])
         self.assertEqual({s[2] for s in again["skipped"]}, {"already has content rows"})
+
+    def test_a_campaign_that_read_nothing_gets_no_content_rows(self):
+        other = "33333333-4444-5555-6666-777777777777"
+        record_run(self.db, other, "vertex_ai/gemini-3.8-flash")
+        record_spend(self.db, other, self.files["a"], "file-by-file", tokens=10,
+                     metadata={"failed": False, "unexamined": True})
+        files = list(self.files.values())
+        summary = backfill_coverage(self.db, self.repo, files, at=self.commit)
+        self.assertEqual({run for run, _t, _n, _src in summary["backfilled"]}, {RUN})
+        self.assertNotIn(other, {run for run, _t, _why in summary["skipped"]})
 
     def test_without_a_commit_the_operator_must_say_so(self):
         files = list(self.files.values())

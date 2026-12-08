@@ -1326,7 +1326,8 @@ def _is_safe_discovered_file(path: Path, target: Path, target_real: Path, db_pat
         rel = os.path.relpath(str(path), str(target))
     except ValueError:
         return False
-    if rel in ("", ".") or rel.startswith(".."):
+    esc = rel.replace("\\", "/")  # a parent escape starts with "..\\" on Windows
+    if esc in ("", ".", "..") or esc.startswith("../"):
         return False
     parts = Path(rel).parts
     if any(part in ("..", "") or part.lower() in PROTECTED_VCS_DIRS for part in parts):
@@ -1427,7 +1428,8 @@ def _find_enclosing_git_root(target: Path, target_real: Path, path_root: Optiona
         git_entry = anc / ".git"
         if git_entry.exists() and not git_entry.is_symlink():
             rel_sub = os.path.relpath(str(target_real), str(anc))
-            if not rel_sub.startswith(".."):
+            esc_sub = rel_sub.replace("\\", "/")
+            if esc_sub != ".." and not esc_sub.startswith("../"):
                 curr = anc
                 has_symlink = False
                 for part in Path(rel_sub).parts:
@@ -1519,7 +1521,8 @@ def discover_files(
                                 rel_to_target = os.path.relpath(str(abs_entry), str(target_real))
                             except ValueError:
                                 continue
-                        if rel_to_target in ("", ".") or rel_to_target.startswith(".."):
+                        esc_target = rel_to_target.replace("\\", "/")
+                        if esc_target in ("", ".", "..") or esc_target.startswith("../"):
                             if rel_to_target in ("", ".") and abs_entry.is_dir() and not abs_entry.is_symlink():
                                 collected.extend(_walk_safe_files(target, target, target_real, db_path=db_path))
                             continue
@@ -1768,6 +1771,10 @@ def validate_resume_scan_mode(
     norm_recorded = normalize_scan_mode(recorded)
     requested = normalize_scan_mode(scan_mode_override)
     if requested == norm_recorded:
+        return None
+    # "auto" means "pick for me", and the run's recorded mode is applied
+    # anyway, so spelling it out is not a switch.
+    if requested == SCAN_MODE_AUTO:
         return None
     if requested == SCAN_MODE_UNCOVERED and norm_recorded == SCAN_MODE_FILE_BY_FILE:
         return None
@@ -2096,7 +2103,7 @@ def _is_sweep_source_file(filepath: str, target_root: Path) -> bool:
     try:
         root_real = os.path.realpath(str(target_root)).rstrip("/")
         rel = os.path.relpath(os.path.realpath(fp_str), root_real).replace(os.sep, "/")
-        if rel.startswith(".."):
+        if rel == ".." or rel.startswith("../"):
             rel = os.path.basename(fp_str)
     except ValueError:
         rel = os.path.basename(fp_str)
@@ -3054,7 +3061,9 @@ async def _rerun_prior_pocs(ctx, db_path: str, run_id: str, prior: list[dict],
                 pass
             runner = "sh" if ext == "sh" else "python3"
             res = await sandbox.execute(f"PYTHONPATH=. {runner} {guest_path}")
-            output = f"{getattr(res, 'stdout', '')}{getattr(res, 'stderr', '')}"
+            # The failure detectors are line-anchored: stderr starts on its own line.
+            res_out, res_err = str(getattr(res, "stdout", "") or ""), str(getattr(res, "stderr", "") or "")
+            output = f"{res_out}{chr(10) if res_out and not res_out.endswith(chr(10)) else ''}{res_err}"
             exit_code = int(getattr(res, "exit_code", 1) or 0)
             sentinel_content = ""
             try:
@@ -6378,12 +6387,13 @@ async def pipeline(
                                 not in started_targets
                             ]
                         if new_groups:
+                            replan_diff = _planner_mod.diff_campaign_queues(campaign_queue, new_groups)
                             campaign_queue = new_groups
                             # Groups a replan added may carry new chains; ones
                             # it kept keep their chain_id and are skipped.
                             _open_chains_for_groups(db_path, run_id, campaign_queue)
                             try:
-                                summary = _planner_mod.summarize_replan(replan_result)
+                                summary = _planner_mod.summarize_replan(replan_result, *replan_diff)
                                 if summary:
                                     # Kept/added/dropped counts only -- no
                                     # LLM-authored bytes -- so print.

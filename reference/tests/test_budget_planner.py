@@ -340,6 +340,18 @@ class TestPauseBannerScopes(unittest.TestCase):
         )
 
 
+class TestResumeCommandRaisesTheBudget(unittest.TestCase):
+    def test_the_resume_command_never_lowers_the_ceiling_that_paused_the_run(self):
+        for seconds, tokens, expected in (
+            (12 * 3600, 10_000_000, "--max-time 24h --token-budget 20M"),
+            (36 * 3600, 50_000_000, "--max-time 72h --token-budget 100M"),
+            (0, 0, "--max-time unlimited --token-budget unlimited"),
+        ):
+            ctrl = BudgetController(
+                config=_quiet_config(max_wall_clock_seconds=seconds, max_tokens=tokens), run_id="r")
+            self.assertIn(expected, ctrl.format_pause_banner(trigger="token_budget"))
+
+
 class TestResumeCommandCarriesOverrides(unittest.TestCase):
     """One-shot CLI overrides are never persisted, so the banner's resume
     command must restate them: a paste that omits --db resumes against the
@@ -1680,6 +1692,14 @@ class TestSummarizeReplan(unittest.TestCase):
         self.assertIn("1 dropped", line)
         self.assertIn("2 proposed path(s) rejected at validation", line)
         self.assertIn("1 trimmed by remaining budget", line)
+
+
+    def test_the_queue_diff_feeds_the_summary_as_the_driver_calls_it(self):
+        old = [{"targets": ["/r/a"]}, {"targets": ["/r/b"]}, {"targets": ["/r/c"]}]
+        new = [{"targets": ["/r/b"]}, {"targets": ["/r/c"]}, {"targets": ["/r/d"]}, {"targets": ["/r/e"]}]
+        self.assertEqual(planner.diff_campaign_queues(old, new), (2, 2, 1))
+        line = planner.summarize_replan({"available": True}, *planner.diff_campaign_queues(old, new))
+        self.assertEqual(line, "LLM replan: 2 group(s) kept; 2 added; 1 dropped.")
 
 
 class TestCampaignBudgetScope(unittest.TestCase):

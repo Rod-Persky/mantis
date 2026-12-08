@@ -258,7 +258,8 @@ through deterministic architectural gates:
 
 Mantis enforces multi-dimensional ceilings across every campaign:
 
-- **Wall-Clock Time**: `--max-time 2h` (ISO duration / time format).
+- **Wall-Clock Time**: `--max-time 2h` (a number with `d`, `h`, `m` or `s`, or
+  raw seconds; ISO 8601 such as `PT2H` is not accepted).
 - **Token Budget**: `--token-budget 10M` (raw integer or human-readable format).
 - **Graph Steps & Node Visits**: `--max-steps 500 --max-node-visits 50`.
 - **State Resumption**: `--resume <run_id>` picks a run back up where it
@@ -318,7 +319,7 @@ Before any campaign runs, Mantis states what the token budget covers:
 
 ```
 📋 Work plan — file-by-file: 462,079 campaign(s), up to 2000 LLM call(s) each.
-   Budget covers ~340 of 462,079 campaign(s) (0.1%) at ~25,000 tokens each
+   Budget covers ~17 of 462,079 campaign(s) (0.0%) at ~500,000 tokens each
    (estimated, no observed runs yet). The run pauses there and resumes with --resume.
 ```
 
@@ -351,7 +352,7 @@ guardrails (`--token-budget`, `--max-time`, `--max-steps`):
 | --------- | ------------ | ---------------------------------------------------------------------------- | --------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `1–15`    | `quick`      | `15%–30%` (1 whole campaign up to 1,000 files at `1–10`, else 1 batch of 40) | `low`                 | `1`                                    | Fast triage for Critical/High bugs (single campaign on typical repos at `1–10`; bounded 40-file top-risk batch on large repos). |
 | `16–45`   | `standard`   | `31%–62%` (`45%` / up to 10 batches, ~220 files at `30`)                     | `low` → `medium`      | `1`                                    | Balanced default (`30`): whole up to 40 active files, else risk-ranked batches rotating automatically onto uncovered files.     |
-| `46–74`   | `thorough`   | `63%–94%` (up to 17–55 batches)                                              | `high`                | `1`                                    | Deep review across all vulnerability classes, smaller per-campaign batches, higher checklist caps.                              |
+| `46–74`   | `thorough`   | `63%–94%` (up to 24–63 batches)                                              | `high`                | `1`                                    | Deep review across all vulnerability classes, smaller per-campaign batches, higher checklist caps.                              |
 | `75–89`   | `deep`       | `95%–100%` (up to 90 batches; uncapped at `86+`)                             | `high`                | `2`                                    | Near-complete coverage with two independent orthogonal passes.                                                                  |
 | `90–100`  | `exhaustive` | `100%` (+ tests, uncapped micro-batches)                                     | `max` (model-clamped) | `2` (`3` on small targets at `95–100`) | Exhaustive micro-batched audit across every active file and security-relevant asset.                                            |
 
@@ -853,11 +854,11 @@ duplicates, findings dropped at review — are excluded, so the export carries
 what Mantis stands behind rather than everything it considered.
 
 > [!NOTE] This is the opposite trade-off from
-> [`mantis-pipeline-adapter`](../mantis-pipeline-adapter/SKILL.md), which argues
-> against SARIF and for a minimal IR. That is about **ingestion**: every scanner
-> emits a different subset, so a reader absorbs all of the variance. Emission
-> inverts it — we control what we produce, and the consumer needs no custom
-> parser.
+> [`mantis-pipeline-adapter`](../skills/mantis-pipeline-adapter/SKILL.md), which
+> argues against SARIF and for a minimal IR. That is about **ingestion**: every
+> scanner emits a different subset, so a reader absorbs all of the variance.
+> Emission inverts it — we control what we produce, and the consumer needs no
+> custom parser.
 
 ### Paths are re-derived, never copied
 

@@ -1416,6 +1416,16 @@ def run_scans(state: MantisState, rels: List[str], max_llm_calls: int, model: st
                 else:
                     day_left = max(0, daily_budget - max(used_now, used_start + spent))
                     budget_now = min(max_tokens, spent + day_left) if max_tokens > 0 else spent + day_left
+                    if budget_now <= 0:
+                        # 0 would read as "no cap" below: nothing is left, so nothing launches.
+                        for pf in (list(rel_fp) if one_process else [rel_fp]):
+                            log.write(f"\n=== mantis scan {pf} [{job_model or 'default model'}]: not launched, "
+                                      "the daily token budget is spent ===\n".encode())
+                            results.append({"file": pf, "model": job_model, "returncode": None,
+                                            "status": SCAN_OVER_BUDGET, "seconds": 0.0,
+                                            "tokens": 0, "llm_calls": 0, "granted": 0,
+                                            "pause_trigger": ""})
+                        continue
             granted = allowance(budget_now, spent, len(jobs) - i)
             if one_process:
                 # Every campaign gets an equal share of the grant, so one file
@@ -2326,7 +2336,8 @@ def _main_body(
         extra = [r for r in radius_files if r not in rels and r not in skipped and r not in non_scannable_paths]
         room = (args.max_files - len(rels)) if args.max_files > 0 else len(extra)
         rels += extra[:max(0, room)]
-        skipped += extra[max(0, room):]
+        # Callers past the cap are simply not scanned: they are not part of the
+        # change, so they are not "changed files over the cap" either.
 
     # The repository's memory, as of the base commit (or --knowledge-rev on a
     # trusted main-branch refresh where `.mantis/knowledge` landed after

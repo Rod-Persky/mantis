@@ -201,7 +201,9 @@ async def read_file(filepath: str, start_line: int = 0, end_line: int = 0) -> st
                     if artifact_is_imported(resolved_db, filepath=clean_path, run_id=ctx.run_id, resource=_own_resource(ctx)) or \
                             artifact_is_imported(resolved_db, filepath=clean_path.removeprefix("workspace/"), run_id=ctx.run_id, resource=_own_resource(ctx)) or \
                             (clean_path in ("workspace/kb/THREAT_MODEL.md", "workspace/THREAT_MODEL.md", "THREAT_MODEL.md")
-                             and artifact_is_imported(resolved_db, artifact_type="threat_model", run_id=ctx.run_id, resource=_own_resource(ctx))):
+                             and artifact_is_imported(resolved_db, artifact_type="threat_model", run_id=ctx.run_id, resource=_own_resource(ctx))) or \
+                            (clean_path in ("mantis-summary.md", "workspace/mantis-summary.md")
+                             and artifact_is_imported(resolved_db, artifact_type="summary", run_id=ctx.run_id, resource=_own_resource(ctx))):
                         return wrap_untrusted_content(art, filename=clean_path) + cut_note
                     return art + cut_note
 
@@ -284,9 +286,23 @@ async def read_file(filepath: str, start_line: int = 0, end_line: int = 0) -> st
         guest_abs = posixpath.normpath(requested if requested.startswith("/") else posixpath.join(workdir, requested))
         if guest_abs == workdir or guest_abs.startswith(workdir + "/"):
             guest_rel = posixpath.relpath(guest_abs, workdir)
+        elif (
+            requested.startswith("/")
+            and ".." not in requested.split("/")
+            and guest_abs in {
+                real_target.replace(os.sep, "/"),
+                posixpath.normpath(os.path.abspath(str(ctx.target_file)).replace(os.sep, "/")),
+            }
+        ):
+            # The scanned file under its host spelling, or under the spelling the
+            # context holds (an ancestor symlink makes them differ). Matched
+            # lexically, never by probing the host, and never through a "..".
+            guest_rel = target_rel
         else:
-            guest_rel = None  # outside the guest workdir: the sandbox refuses it below
-        if guest_rel is not None and guest_rel != target_rel and guest_rel != os.path.basename(real_target):
+            # Outside the guest workdir. The sandboxes do not refuse this: they
+            # remap an absolute path onto the workdir, so it is judged here.
+            guest_rel = guest_abs
+        if guest_rel != target_rel and guest_rel != os.path.basename(real_target):
             # get_function_boundary is not offered: it applies this same rule
             # to the body it reads, so naming it sent the agent from one
             # refusal straight into another.
@@ -294,6 +310,10 @@ async def read_file(filepath: str, start_line: int = 0, end_line: int = 0) -> st
                     f"'{target_rel}'. For other files use find_symbol, find_callers and find_callees, "
                     "which answer from the whole tree's index; no other file's source is readable "
                     "in this scan.")
+        if not target_rel.startswith(".."):
+            # Judged as the scanned file, so read exactly that: a spelling with ".."
+            # in it, or a bare basename, must not reach the sandbox's own remapping.
+            clean_path = target_rel
 
     sandbox = ctx.sandbox
     if sandbox is None or not hasattr(sandbox, "read_file"):
@@ -4004,7 +4024,9 @@ async def get_git_diff(commit_hash: str = "", path: str = "") -> str:
 
     if path and target_p:
         rel_path = os.path.relpath(target_p, repo_dir)
-        git_args += ["--", rel_path]
+        # The credential excludes apply under a given path too; the helper's first
+        # entry is the default scope, which the path replaces.
+        git_args += ["--", rel_path, *_git_metadata_exclude_pathspecs(rel_sub)[1:]]
     else:
         git_args += ["--", *_git_metadata_exclude_pathspecs(rel_sub)]
 

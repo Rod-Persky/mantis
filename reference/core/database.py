@@ -302,14 +302,14 @@ def canonical_filepath(fp: str, target_file: str = "") -> str:
             if base:
                 try:
                     rel = os.path.relpath(path, base).replace("\\", "/")
-                    if not rel.startswith(".."):
+                    if rel != ".." and not rel.startswith("../"):
                         return "" if rel == "." else rel
                 except Exception:
                     pass
         return path
 
     def _real_workspace_path_exists(rel_under_ws: str) -> bool:
-        if not rel_under_ws or rel_under_ws == "." or rel_under_ws.startswith(".."):
+        if not rel_under_ws or rel_under_ws in (".", "..") or rel_under_ws.startswith("../"):
             return False
         roots = [path_root, jail_dir]
         if target_dir and os.path.isabs(target_dir):
@@ -349,7 +349,7 @@ def canonical_filepath(fp: str, target_file: str = "") -> str:
             raw = ""
             break
         after_ws = posixpath.normpath(raw[len("workspace/"):])
-        if after_ws in ("", ".") or after_ws.startswith(".."):
+        if after_ws in ("", ".", "..") or after_ws.startswith("../"):
             break
         if _real_workspace_path_exists(after_ws):
             break
@@ -2030,7 +2030,14 @@ def _terminal_clause_for(status: str) -> str:
     update_finding_status_by_id so the two can never drift apart.
     """
     if status in ("reported", "confirmed", "viable", "static_confirmed"):
-        return "AND LOWER(status) NOT IN ('duplicate_merged', 'false_positive', 'non_viable', 'sample_or_test', 'mitigated', 'dynamic_confirmed', 'patch_verified')" + " AND LOWER(status) != 'accepted_risk'"
+        # Never to a lower assurance rank either: a "reported" or "confirmed" stamp
+        # does not overwrite a row that already reached static_confirmed or reproduced.
+        higher = sorted(
+            st for st, rank in FINDING_ASSURANCE_RANK.items()
+            if rank > FINDING_ASSURANCE_RANK[status] and st not in ("dynamic_confirmed", "patch_verified")
+        )
+        stronger = " AND LOWER(status) NOT IN (" + ", ".join(f"'{st}'" for st in higher) + ")" if higher else ""
+        return "AND LOWER(status) NOT IN ('duplicate_merged', 'false_positive', 'non_viable', 'sample_or_test', 'mitigated', 'dynamic_confirmed', 'patch_verified')" + stronger + " AND LOWER(status) != 'accepted_risk'"
     if status in ("dynamic_confirmed", "patch_verified"):
         return "AND LOWER(status) NOT IN ('duplicate_merged', 'mitigated', 'accepted_risk', 'patch_verified')"
     if status in ("false_positive", "non_viable", "sample_or_test"):
@@ -4139,7 +4146,11 @@ def record_artifact(db_path: str, run_id: str, artifact_type: str, filepath: str
                     # record_okf_concept directly (CRUD, bundle import) are
                     # stored verbatim; the endswith guard keeps re-recorded
                     # artifacts from qualifying twice.
-                    if doc_type in repo_doc_types and is_file_scoped and parsed.get("resource"):
+                    # Entities and invariants scoped to a file collide the same way
+                    # (two campaigns each write entities/session.md), so they qualify too.
+                    # Only for a campaign's own write: a bundle import has no resource in
+                    # its metadata and keeps its verbatim ids (one row, updated in place).
+                    if is_file_scoped and candidate_resource and parsed.get("resource"):
                         res_q = str(parsed["resource"])
                         cid = str(parsed.get("concept_id") or "")
                         if cid and not cid.endswith(f"@{res_q}"):
@@ -4154,6 +4165,10 @@ def record_artifact(db_path: str, run_id: str, artifact_type: str, filepath: str
                         if parsed.get("trust_tier") == "human_reviewed":
                             parsed["trust_tier"] = "unverified"
                             parsed["agent_claimed_human"] = True
+                        # Nor can it mint machine_confirmed by listing a verifier: only
+                        # the harness's own stamps (sandbox confirmation) raise the tier.
+                        elif parsed.get("trust_tier") == "machine_confirmed":
+                            parsed["trust_tier"] = "unverified"
                 record_okf_concept(db_path, run_id, parsed)
         except Exception:
             pass

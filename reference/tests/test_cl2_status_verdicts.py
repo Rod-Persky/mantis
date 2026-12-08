@@ -138,6 +138,17 @@ class TestCanonicalStatusAndSurfaces(unittest.TestCase):
         ]
         self.assertEqual(uris, ["..env/config.py"])
 
+    def test_a_status_stamp_never_lowers_the_assurance_of_a_row(self):
+        for held, stamp in (("static_confirmed", "confirmed"), ("static_confirmed", "reported"),
+                            ("reproduced", "static_confirmed"), ("confirmed", "reported")):
+            db = os.path.join(self.tmp, f"{held}_{stamp}.db")
+            init_db(db)
+            write_findings(db, "a.py", [{"title": "t", "severity": "HIGH", "description": "d",
+                                         "filepath": "a.py", "status": held}], run_id="r")
+            fid = read_findings(db, run_id="r")[0]["id"]
+            update_finding_status_by_id(db, fid, "r", stamp)
+            self.assertEqual(read_findings(db, run_id="r")[0]["status"], held, f"{stamp} over {held}")
+
     def test_sarif_include_suppressed_downgrades_untriaged_reported_to_note(self):
         findings = [
             {
@@ -355,6 +366,24 @@ class TestPerFindingVerdictsAndSanitizer(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ref_payload["reason"].startswith("Fallback:"))
         self.assertEqual(ref_payload["finding_verdicts"], [])
         self.assertEqual(self.rc.verdict_fallbacks, before_fb + 1)
+
+    async def test_sanitizer_keeps_the_last_verdict_when_a_reply_holds_two(self):
+        class _Resp:
+            partial = False
+            finish_reason = None
+            error_code = None
+            error_message = None
+
+            def __init__(self, text: str):
+                self.content = types.Content(role="model", parts=[types.Part.from_text(text=text)])
+
+        text = (
+            'Initial hypothesis was {"route": "confirmed", "reason": "sink reachable"}. '
+            "After reading the guard at auth.py:40 I revise: "
+            '{"route": "false_positive", "reason": "guarded at auth.py:40"}'
+        )
+        out = ResilientLiteLlm._sanitize_structured_response(_Resp(text), cfg_mod.ExtendedReviewVerdict)
+        self.assertEqual(json.loads(out.content.parts[0].text)["route"], "false_positive")
 
     async def test_full_promotion_pipeline_survives_critic_fallback_and_blocks_laundering(self):
         f1 = self._seed("Confirmed Viable", "a.py", 10)
