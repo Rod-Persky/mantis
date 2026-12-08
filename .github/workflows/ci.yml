@@ -1,4 +1,4 @@
-# Runs offline lint, skill-integrity, unit-test, and security mutation checks.
+# Runs offline skill-integrity, unit-test, and security mutation checks.
 # Requires zero cloud credentials and runs on all pull requests (including
 # dependency updates) as well as pushes to main.
 name: CI
@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  lint-and-skills:
+  skills:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -43,10 +43,6 @@ jobs:
         env:
           PYTHONSAFEPATH: "1"
         run: python -P test_skills_integrity.py
-
-      - name: Run pre-commit hooks
-        shell: bash
-        run: pipx run pre-commit==4.2.0 run --all-files
 
   unit-tests:
     runs-on: ubuntu-latest

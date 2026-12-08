@@ -1477,6 +1477,12 @@ def resolve_context_limit(model: Any) -> Optional[int]:
     and refusing a request that would have succeeded is a worse failure than the one this
     guard exists to prevent.
     """
+    if str(model).startswith("copilot/"):
+        from core.copilot_provider import context_limit
+
+        limit = context_limit(str(model))
+        if limit is not None:
+            return limit
     try:
         import litellm
     except Exception:
@@ -4987,12 +4993,18 @@ def get_llm_kwargs(
             except (ValueError, TypeError) as exc:
                 raise ConfigValidationError(f"Invalid timeout value {raw_timeout!r}.") from exc
             llm_kwargs["timeout"] = timeout_val
+        if resolved_model in ("copilot/auto", "copilot/default"):
+            from core.copilot_provider import auto_tier
+
+            llm_kwargs["metadata"] = {"mantis_copilot_auto_tier": auto_tier(
+                os.environ.get("MANTIS_COPILOT_AUTO_TIER", (config or {}).get("copilot_auto_tier")),
+            )}
         if effort:
             llm_kwargs["reasoning_effort"] = str(effort).lower().strip()
             llm_kwargs["allowed_openai_params"] = ["reasoning_effort"]
-            llm_kwargs["metadata"] = {
-                "mantis_copilot_reasoning_hint": not bool(explicit_reasoning_effort or env_reasoning_effort),
-            }
+            llm_kwargs.setdefault("metadata", {})["mantis_copilot_reasoning_hint"] = not bool(
+                explicit_reasoning_effort or env_reasoning_effort
+            )
         llm_kwargs["cache_control_injection_points"] = []
         return resolved_model, llm_kwargs
     if resolved_api_base:

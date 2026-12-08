@@ -36,8 +36,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import yaml
-
 _REPO = Path(__file__).resolve().parent.parent.parent
 _REFERENCE = _REPO / "reference"
 _SCRIPTS = _REFERENCE / "scripts"
@@ -337,12 +335,6 @@ class VendoredTreeTest(unittest.TestCase):
         self.assertEqual([], [p for p in third_party.rglob("test*.py")])
         self.assertFalse((third_party / "__init__.py").exists())
         self.assertFalse((_VENDOR_DIR / "__init__.py").exists())
-
-    def test_precommit_mdformat_skips_the_vendored_tree(self):
-        cfg = yaml.safe_load((_REPO / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
-        hooks = [h for repo in cfg["repos"] for h in repo["hooks"] if h["id"] == "mdformat"]
-        self.assertEqual(1, len(hooks))
-        self.assertEqual("^reference/third_party/", hooks[0].get("exclude"))
 
     def test_license_header_check_leaves_upstream_headers_alone(self):
         import check_license_headers

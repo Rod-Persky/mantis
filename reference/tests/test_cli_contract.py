@@ -36,7 +36,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 _REF_ROOT = str(Path(__file__).resolve().parent.parent)
 if _REF_ROOT not in sys.path:
@@ -88,6 +88,60 @@ class ConfigPersistenceTest(unittest.TestCase):
         self.assertNotIn(
             SENTINEL_MODEL, self.wf.read_text(encoding="utf-8")
         )
+
+    def test_copilot_auto_tier_flag_overrides_environment_and_only_saves_on_request(self):
+        from core.config import get_llm_kwargs
+        from scripts.launch import run_launch
+
+        before = self.wf.read_bytes()
+        caps = {
+            "available_sandboxes": ["static-only"],
+            "recommended_sandbox": "static-only",
+        }
+
+        def preflight(config, **kwargs):
+            _, llm_kwargs = get_llm_kwargs("copilot/fusion", config=config)
+            self.assertEqual(
+                llm_kwargs["metadata"]["mantis_copilot_auto_tier"], "intelligence",
+            )
+            return True, []
+
+        for save in (False, True):
+            with self.subTest(save=save), \
+                 patch.dict(os.environ, {"MANTIS_COPILOT_AUTO_TIER": "efficiency"}, clear=True), \
+                 patch("scripts.configure.detect_capabilities", return_value=caps), \
+                 patch("scripts.configure.run_preflight_checks_async", new=AsyncMock(return_value=(True, []))), \
+                 patch("scripts.launch.run_preflight_checks", side_effect=preflight), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                rc = run_launch(
+                    target=str(self.tmp), workflow_path=str(self.wf),
+                    model="copilot/fusion", copilot_auto_tier="intelligence",
+                    preflight_only=True, save_config=save,
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(self.wf.read_bytes(), before)
+            if save:
+                config = json.loads(self._local_text())["config"]
+                self.assertEqual(config["copilot_auto_tier"], "intelligence")
+            else:
+                self.assertNotIn("copilot_auto_tier", self._local_text())
+
+    def test_configurator_saves_auto_tier_and_rejects_invalid_values(self):
+        from scripts import configure
+
+        with patch.dict(os.environ, {}, clear=True), \
+             patch.object(sys, "argv", [
+                 "configure.py", "--workflow", str(self.wf), "--model", "copilot/fusion",
+                 "--copilot-auto-tier", "intelligence",
+             ]), patch.object(configure, "print_status"), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(configure.main(), 0)
+        config = json.loads(self._local_text())["config"]
+        self.assertEqual(config["copilot_auto_tier"], "intelligence")
+        before = self.local.read_bytes()
+        with self.assertRaisesRegex(ValueError, "Copilot Auto tier"):
+            configure.update_workflow_config(str(self.wf), {"copilot_auto_tier": "typo"})
+        self.assertEqual(self.local.read_bytes(), before)
 
     def test_overrides_survive_an_auto_resolution_that_persists(self):
         # First run on a host that can run microsandbox: the tracked
@@ -178,6 +232,7 @@ class LauncherUsageExitTest(unittest.TestCase):
 
     def test_bad_choice_exits_64(self):
         self.assertEqual(self._parse(["t", "--sandbox", "bogus"]), 64)
+        self.assertEqual(self._parse(["t", "--copilot-auto-tier", "bogus"]), 64)
 
     def test_help_still_exits_0(self):
         self.assertEqual(self._parse(["--help"]), 0)
@@ -222,7 +277,8 @@ class OneParserTest(unittest.TestCase):
         launcher_flags = self._flags(self._help("scripts/launch.py"))
         self.assertEqual(main_flags, launcher_flags)
         for flag in ("--scan-mode", "--yes", "--exclude", "--path-root", "--resume",
-                     "--token-budget", "--max-time", "--objective", "--no-context-cache"):
+                     "--token-budget", "--max-time", "--objective", "--no-context-cache",
+                     "--copilot-auto-tier"):
             self.assertIn(flag, main_flags, flag)
 
     def test_main_usage_errors_exit_64_too(self):

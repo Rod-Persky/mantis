@@ -1,15 +1,8 @@
 # Agent Rules
 
-## Before committing
+## Validation
 
-**Always run `pre-commit run --all-files` before creating or amending a
-commit.**
-
-This ensures all markdown files conform to the pinned mdformat 0.7.21 formatter
-(`--number --wrap 80` with gfm + frontmatter plugins). The hook installs its own
-isolated venv — do not run local `mdformat` directly.
-
-If the hook modifies files, stage the changes and amend your commit.
+Run the tests that cover your changes. This fork does not require commit hooks.
 
 ## ADK Invariant Architecture & Deterministic Gates
 

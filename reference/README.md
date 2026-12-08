@@ -114,6 +114,21 @@ model cannot honor a hint, Mantis logs a warning and uses the model's default.
 An unsupported reasoning level explicitly selected with the CLI or environment
 is rejected.
 
+#### Copilot Fusion
+
+Select `copilot/auto` or its `copilot/fusion` alias to use automatic model routing. Choose `balance` (the default), `intelligence`, or `efficiency` with `--copilot-auto-tier`. The flag overrides `MANTIS_COPILOT_AUTO_TIER`, which overrides the saved `config.copilot_auto_tier` value. Mantis passes the profile explicitly to every Fusion inference session, independently of the Copilot CLI's saved preferences.
+
+```bash
+./run.sh /path/to/repo --model copilot/fusion \
+  --copilot-auto-tier intelligence --sandbox static-only
+```
+
+The routing flag applies to the current run. Add `--save-config` to save the profile in `workflow.local.json`, or use `scripts/configure.py --model copilot/fusion --copilot-auto-tier intelligence` to save the provider and profile together. `--reasoning-effort` remains a separate per-model option; Mantis does not translate reasoning effort into a routing profile.
+
+Fusion does not advertise a fixed context or output limit in the model catalog. Mantis starts with a conservative 128,000-token input allowance, checks the session's effective input limit before sending each request, and retains the smallest allowance observed in the process. Runtime usage events can reduce this allowance, but a larger routed model does not increase it. This keeps context editing active before the first inference and avoids treating a routed model's catalog maximum as a guarantee for future routes. An effective 272,000-token prompt limit observed during testing therefore does not expand the initial allowance.
+
+The existing context-budget guard reserves headroom and checks the serialized conversation and tool definitions before inference. Use `MANTIS_MAX_INPUT_TOKENS` to impose a smaller per-request cap. The SDK controls the response output allowance; Mantis cannot set a per-response output cap.
+
 Copilot inference uses the same ADK graph, canonical skills, tools, structured
 verdicts, database, budgets, and resume logic as other providers. Each inference
 uses an isolated SDK session containing only the current ADK conversation.
@@ -158,6 +173,9 @@ For offline provider/workflow tests and an optional paid ADK round trip:
 ```bash
 .venv/bin/python -m unittest tests.test_copilot_provider tests.test_copilot_workflow
 MANTIS_COPILOT_E2E=1 .venv/bin/python -m unittest tests.test_copilot_provider.CopilotLiveTest
+MANTIS_COPILOT_E2E=1 MANTIS_COPILOT_TEST_MODEL=copilot/fusion \
+  MANTIS_COPILOT_AUTO_TIER=intelligence \
+  .venv/bin/python -m unittest tests.test_copilot_provider.CopilotLiveTest
 ```
 
 ### Secure Development Loop (MCP Server)

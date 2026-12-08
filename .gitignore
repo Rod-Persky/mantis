@@ -10,7 +10,7 @@ workspace/
 # Exclude python cache
 __pycache__/
 *.pyc
-.venv/
+.venv
 
 # Exclude local sqlite databases
 *.db

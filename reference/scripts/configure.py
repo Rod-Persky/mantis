@@ -896,7 +896,9 @@ def _check_single_llm_preflight(
         try:
             from core.copilot_provider import inspect_models
 
-            catalog = inspect_models()
+            catalog = inspect_models(
+                profile=(kwargs.get("metadata") or {}).get("mantis_copilot_auto_tier"),
+            )
             available = {entry["id"]: entry for entry in catalog["models"]}
             selected = available.get(resolved_model.removeprefix("copilot/"))
             if selected is None and resolved_model != "copilot/default":
@@ -1128,6 +1130,10 @@ def _apply_config_updates_to_dict(cfg: dict, updates: dict) -> None:
         cfg["timeout"] = updates["timeout"]
     if "reasoning_effort" in updates:
         cfg["reasoning_effort"] = updates["reasoning_effort"]
+    if "copilot_auto_tier" in updates:
+        from core.copilot_provider import auto_tier
+
+        cfg["copilot_auto_tier"] = auto_tier(updates["copilot_auto_tier"])
     if "db_path" in updates:
         cfg["db_path"] = updates["db_path"]
     if "project" in updates:
@@ -1845,6 +1851,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--api-base", type=str, help="Custom LLM API Base URL")
     parser.add_argument("--list-copilot-models", action="store_true", help="List authenticated Copilot models without running inference")
     parser.add_argument(
+        "--copilot-auto-tier",
+        choices=["efficiency", "balance", "intelligence"],
+        help="Copilot Auto/Fusion routing profile",
+    )
+    parser.add_argument(
         "--reasoning-effort",
         type=str,
         choices=["low", "medium", "high"],
@@ -1883,7 +1894,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="probe_llm",
         help="Perform an active live reachability probe against the configured LLM endpoint",
     )
-    parser.add_argument("--check-clean", action="store_true", help="Verify base workflow.json uses default unconfigured placeholders (for pre-commit)")
+    parser.add_argument("--check-clean", action="store_true", help="Verify base workflow.json uses default unconfigured placeholders")
     parser.add_argument("--show", action="store_true", help="Display current configuration status")
     parser.add_argument("--dry-run", action="store_true", help="Show changes without writing to workflow.json or workflow.local.json")
     parser.add_argument("--update-nodes", action="store_true", help="Update all agent node models to match default_model")
@@ -1895,6 +1906,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
+
+    if args.copilot_auto_tier is not None:
+        os.environ["MANTIS_COPILOT_AUTO_TIER"] = args.copilot_auto_tier
 
     if args.list_copilot_models:
         try:
@@ -1947,6 +1961,8 @@ def main() -> int:
         updates["timeout"] = args.timeout
     if args.reasoning_effort:
         updates["reasoning_effort"] = args.reasoning_effort
+    if args.copilot_auto_tier is not None:
+        updates["copilot_auto_tier"] = args.copilot_auto_tier
     if args.db:
         updates["db_path"] = args.db
     if args.project:

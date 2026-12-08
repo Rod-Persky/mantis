@@ -657,7 +657,7 @@ class TestScanStatusLabels(unittest.TestCase):
 
 
 class TestCheckCli(unittest.TestCase):
-    """The one-shot --check mode that serves pre-commit hooks and CI."""
+    """The one-shot --check mode used by CI and local checks."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()

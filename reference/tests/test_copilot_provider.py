@@ -37,6 +37,9 @@ class FakeSession:
         self.closed = False
         self.aborted = False
         self.started = asyncio.Event()
+        self.rpc = NS(metadata=NS(context_info=mock.AsyncMock(
+            return_value=NS(context_info=NS(prompt_token_limit=128_000)),
+        )))
 
     async def __aenter__(self):
         return self
@@ -66,12 +69,17 @@ class FakeSession:
         self.started.set()
         self.prompt = json.loads(prompt)
         self.callback(event("assistant.turn_start"))
+        if self.mode == "auto_limits":
+            self.callback(event("session.usage_info", token_limit=64_000))
         if self.mode == "zero_usage_error":
             raise RuntimeError("failed before usage reporting")
         usage = event(
             "assistant.usage", input_tokens=100, output_tokens=20,
             cache_read_tokens=30, reasoning_tokens=4, model=self.options.get("model", "test"),
         )
+        if self.mode == "auto_limits":
+            usage.data.model = "test"
+            usage.data.max_prompt_tokens = 272_000
         if self.mode == "duplicate_events":
             usage.id = "usage-event"
         self.callback(usage)
@@ -99,8 +107,8 @@ class FakeSession:
         if self.mode == "rate_limit":
             self.callback(event("session.error", error_type="rate_limited", message="Try later.", status_code=429))
             return None
-        if self.mode in ("text", "prefix", "mismatch"):
-            delta = '{"answer":42}' if self.mode == "text" else '{"answer":'
+        if self.mode in ("text", "prefix", "mismatch", "auto_limits"):
+            delta = '{"answer":42}' if self.mode in ("text", "auto_limits") else '{"answer":'
             if self.mode == "mismatch":
                 delta = "different"
             self.callback(event("assistant.message_delta", delta_content=delta))
@@ -119,11 +127,20 @@ class CopilotProviderTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         catalog = dict(provider._CATALOG)
         default = provider._DEFAULT_MODEL
+        input_limit = provider._AUTO_INPUT_LIMIT
         self.addCleanup(lambda: (provider._CATALOG.clear(), provider._CATALOG.update(catalog)))
         self.addCleanup(setattr, provider, "_DEFAULT_MODEL", default)
+        self.addCleanup(setattr, provider, "_AUTO_INPUT_LIMIT", input_limit)
+        provider._AUTO_INPUT_LIMIT = 128_000
         provider._CATALOG["test"] = {"reasoning_efforts": ["low", "medium", "high"]}
+        provider._CATALOG["auto"] = {
+            "id": "auto", "name": "Auto", "reasoning_efforts": [],
+            "supports_reasoning_effort": None, "supports_tool_calls": None,
+            "max_input_tokens": 128_000, "max_output_tokens": None, "policy": None,
+        }
         self.sessions = []
         self.mode = "tool"
+        self.auto_context_info = NS(prompt_token_limit=128_000)
         self.real_client = provider._client
 
         class Client:
@@ -132,6 +149,7 @@ class CopilotProviderTest(unittest.IsolatedAsyncioTestCase):
 
             async def create_session(inner, **options):
                 session = FakeSession(options, mode=self.mode)
+                session.rpc.metadata.context_info.return_value.context_info = self.auto_context_info
                 self.sessions.append(session)
                 return session
 
@@ -169,6 +187,7 @@ class CopilotProviderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.options["execution"], {"max_tool_turns": 1})
         self.assertFalse(session.options["enable_config_discovery"])
         self.assertFalse(session.options["state"]["infinite_sessions"]["enabled"])
+        self.assertNotIn("github", session.options)
         self.assertTrue(session.options["tools"]["definitions"][0].is_terminal)
         self.assertEqual(session.prompt["messages"], self.messages[1:])
 
@@ -176,6 +195,114 @@ class CopilotProviderTest(unittest.IsolatedAsyncioTestCase):
         second = {"type": "function", "function": {**self.tools[0]["function"], "name": "other"}}
         response = await provider._request("test", self.messages, {"tools": [*self.tools, second]}, 10)
         self.assertEqual([call.id for call in response.choices[0].message.tool_calls], ["call-0", "call-1"])
+
+    async def test_fusion_alias_passes_each_profile_to_the_sdk(self):
+        self.mode = "text"
+        for profile in ("balance", "intelligence", "efficiency"):
+            with self.subTest(profile=profile), mock.patch.dict(
+                os.environ, {"MANTIS_COPILOT_AUTO_TIER": profile},
+            ):
+                response = await provider._request("copilot/fusion", self.messages, {}, 10)
+                self.assertEqual(response.model, "copilot/auto")
+                self.assertEqual(self.sessions[-1].options["model"], "auto")
+                self.assertEqual(
+                    self.sessions[-1].options["github"]["capi"]["auto_tier"], profile,
+                )
+                self.assertTrue(self.sessions[-1].closed)
+
+    async def test_configured_auto_tier_survives_litellm_and_reasoning_hints(self):
+        self.mode = "text"
+        for profile in ("balance", "intelligence"):
+            with self.subTest(profile=profile), mock.patch.dict(os.environ, {}, clear=True):
+                _, kwargs = get_llm_kwargs(
+                    "copilot/fusion", config={"copilot_auto_tier": profile},
+                    default_reasoning_effort="high",
+                )
+                os.environ["MANTIS_COPILOT_AUTO_TIER"] = "efficiency"
+                await litellm.acompletion(messages=self.messages, **kwargs)
+                self.assertEqual(self.sessions[-1].options["github"]["capi"]["auto_tier"], profile)
+                self.assertIsNone(self.sessions[-1].options["inference"]["reasoning_effort"])
+
+    async def test_auto_limits_activate_context_editing_before_catalog_discovery(self):
+        from core.config import client_context_editing, resolve_context_limit
+
+        provider._CATALOG.pop("auto")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(get_llm_kwargs("copilot/fusion")[0], "copilot/auto")
+            self.assertEqual(resolve_context_limit("copilot/auto"), 128_000)
+            self.assertEqual(
+                client_context_editing("copilot/auto")["trigger_tokens"], 64_000,
+            )
+            self.assertEqual(provider.auto_tier(), "balance")
+            with mock.patch.dict(os.environ, {"MANTIS_MAX_INPUT_TOKENS": "32000"}):
+                self.assertEqual(
+                    client_context_editing("copilot/auto")["trigger_tokens"], 16_000,
+                )
+
+    async def test_discovery_checks_auto_profile_and_limits_without_inference(self):
+        provider._DEFAULT_MODEL = None
+        self.auto_context_info.prompt_token_limit = 32_000
+        with mock.patch.dict(os.environ, {"MANTIS_COPILOT_AUTO_TIER": "intelligence"}), mock.patch.object(
+            provider, "_catalog", return_value=[provider._CATALOG["auto"]],
+        ):
+            result = await provider._inspect()
+        self.assertEqual(result["models"][0]["max_input_tokens"], 32_000)
+        self.assertEqual(self.sessions[0].options["github"]["capi"]["auto_tier"], "intelligence")
+        self.assertTrue(all(session.closed for session in self.sessions))
+        self.assertTrue(all(not session.started.is_set() for session in self.sessions))
+
+    async def test_smaller_runtime_limit_refuses_input_before_inference(self):
+        from core.config import ContextBudgetExceededError, resolve_context_limit
+
+        self.auto_context_info.prompt_token_limit = 1_000
+        with self.assertRaises(ContextBudgetExceededError):
+            await provider._request(
+                "auto", [{"role": "user", "content": "x" * 4_000}], {}, 10,
+            )
+        self.assertEqual(resolve_context_limit("copilot/auto"), 1_000)
+        self.assertFalse(self.sessions[-1].started.is_set())
+        self.assertTrue(self.sessions[-1].closed)
+        self.assertFalse(self.sessions[-1].aborted)
+
+    async def test_transport_guard_counts_serialized_conversation(self):
+        from core.config import ContextBudgetExceededError, estimate_prompt_tokens
+
+        self.auto_context_info.prompt_token_limit = 1_000
+        messages = [{"role": "user", "content": "\U0001f600" * 500}]
+        self.assertLess(estimate_prompt_tokens(messages), 900)
+        with self.assertRaises(ContextBudgetExceededError):
+            await provider._request("auto", messages, {}, 10)
+        self.assertFalse(self.sessions[-1].started.is_set())
+
+    async def test_runtime_events_tighten_limits_without_expanding_for_larger_routes(self):
+        from copilot.rpc import Model, ModelCapabilities
+        from core.config import resolve_context_limit
+
+        self.mode = "auto_limits"
+        response = await provider._request("auto", self.messages, {}, 10)
+        self.assertEqual(response.model, "copilot/test")
+        self.assertEqual(resolve_context_limit("copilot/fusion"), 64_000)
+        models = [Model(id="auto", name="Auto", capabilities=ModelCapabilities())]
+        entries = await provider._catalog(NS(list_models=mock.AsyncMock(return_value=models)))
+        self.assertEqual(entries[0]["max_input_tokens"], 64_000)
+        self.assertIsNone(entries[0]["max_output_tokens"])
+        self.assertEqual(litellm.get_model_info("copilot/auto")["max_input_tokens"], 64_000)
+
+    async def test_missing_or_invalid_runtime_limit_fails_before_inference(self):
+        for value in (None, 0, -1, True, float("nan"), "128000"):
+            self.auto_context_info = None if value is None else NS(prompt_token_limit=value)
+            with self.subTest(limit=value), self.assertRaises((provider.CopilotError, ValueError)):
+                await provider._request("auto", self.messages, {}, 10)
+            self.assertFalse(self.sessions[-1].started.is_set())
+            self.assertTrue(self.sessions[-1].closed)
+
+    async def test_invalid_fusion_profile_is_rejected_before_starting_a_session(self):
+        with mock.patch.dict(os.environ, {"MANTIS_COPILOT_AUTO_TIER": "typo"}):
+            with self.assertRaisesRegex(ValueError, "MANTIS_COPILOT_AUTO_TIER"):
+                get_llm_kwargs("copilot/fusion")
+            with self.assertRaisesRegex(ValueError, "MANTIS_COPILOT_AUTO_TIER"):
+                await provider._request("auto", self.messages, {}, 10)
+        self.assertFalse(self.sessions)
 
     async def test_invalid_arguments_and_sdk_errors_fail_closed(self):
         for mode in ("invalid", "error"):
@@ -619,6 +746,28 @@ class CopilotProviderTest(unittest.IsolatedAsyncioTestCase):
 
 
 class CopilotConfigurationTest(unittest.TestCase):
+    def test_auto_tier_environment_overrides_saved_config(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            _, kwargs = get_llm_kwargs("copilot/auto", config={"copilot_auto_tier": "intelligence"})
+            self.assertEqual(kwargs["metadata"]["mantis_copilot_auto_tier"], "intelligence")
+            os.environ["MANTIS_COPILOT_AUTO_TIER"] = "efficiency"
+            _, kwargs = get_llm_kwargs("copilot/auto", config={"copilot_auto_tier": "intelligence"})
+            self.assertEqual(kwargs["metadata"]["mantis_copilot_auto_tier"], "efficiency")
+            os.environ.pop("MANTIS_COPILOT_AUTO_TIER")
+            with self.assertRaisesRegex(ValueError, "Copilot Auto tier"):
+                get_llm_kwargs("copilot/auto", config={"copilot_auto_tier": "typo"})
+
+    def test_preflight_discovers_models_with_the_configured_profile(self):
+        from scripts.configure import _check_single_llm_preflight
+
+        catalog = {"models": [{"id": "auto", "reasoning_efforts": []}]}
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(
+            provider, "inspect_models", return_value=catalog,
+        ) as inspect:
+            ok, _ = _check_single_llm_preflight("copilot/fusion", {"copilot_auto_tier": "intelligence"})
+        self.assertTrue(ok)
+        inspect.assert_called_once_with(profile="intelligence")
+
     def test_explicit_copilot_route_needs_no_other_provider_credentials(self):
         with mock.patch.dict(os.environ, {}, clear=True):
             model, kwargs = get_llm_kwargs("copilot/test", reasoning_effort="high")
@@ -673,7 +822,10 @@ class CopilotLiveTest(unittest.IsolatedAsyncioTestCase):
         _, kwargs = get_llm_kwargs(os.environ.get("MANTIS_COPILOT_TEST_MODEL", "copilot/default"))
         agent = LlmAgent(
             name="synthetic_copilot_verification", model=ResilientLiteLlm(**kwargs),
-            instruction="Look up alpha and beta using lookup, then return their sum. Do not guess the values.",
+            instruction=(
+                "Look up alpha and beta using lookup exactly once per key, then return their sum. "
+                "Use the returned values; do not guess or repeat a lookup whose result is present."
+            ),
             tools=[lookup], output_schema=Answer,
         )
         runner = InMemoryRunner(agent=agent)

@@ -38,6 +38,7 @@ _REGISTRATION_LOCK = threading.Lock()
 _MODEL_LOCK = threading.Lock()
 _CATALOG: dict[str, dict] = {}
 _DEFAULT_MODEL: str | None = None
+_AUTO_INPUT_LIMIT = 128_000
 _CLEANUP_TIMEOUT = 10
 _BRIDGE_INSTRUCTION = """
 You provide one inference step for the Mantis ADK orchestrator.
@@ -161,29 +162,91 @@ def _session_options(directory: str) -> dict:
     }
 
 
+def auto_tier(value: str | None = None) -> str:
+    if value is None:
+        value = os.environ.get("MANTIS_COPILOT_AUTO_TIER", "balance")
+    if not isinstance(value, str) or value.strip() not in ("efficiency", "balance", "intelligence"):
+        raise ValueError(
+            "Copilot Auto tier must be efficiency, balance, or intelligence "
+            "(--copilot-auto-tier / MANTIS_COPILOT_AUTO_TIER)."
+        )
+    return value.strip()
+
+
+def context_limit(model: str) -> int | None:
+    selected = resolve_model(model)
+    if selected == "copilot/auto":
+        with _MODEL_LOCK:
+            return _AUTO_INPUT_LIMIT
+    return None
+
+
+def _register_catalog_model(entry: dict) -> None:
+    litellm.register_model({f"copilot/{entry['id']}": {
+        "litellm_provider": "copilot", "mode": "chat",
+        "max_input_tokens": entry["max_input_tokens"],
+        "max_output_tokens": entry["max_output_tokens"],
+        "supports_function_calling": entry["supports_tool_calls"] is not False,
+        "supports_parallel_function_calling": entry["supports_tool_calls"] is not False,
+        "supports_reasoning": entry["supports_reasoning_effort"] is not False and bool(entry["reasoning_efforts"]),
+    }})
+
+
+def _record_auto_input_limit(value) -> None:
+    global _AUTO_INPUT_LIMIT
+    if value is None:
+        return
+    if (
+        isinstance(value, bool) or not isinstance(value, (int, float))
+        or not math.isfinite(value) or value <= 0 or value != int(value)
+    ):
+        raise ValueError(f"Copilot reported an invalid input-token limit: {value!r}")
+    # A later route may be smaller; observations can tighten, but never expand,
+    # the runtime's initial Auto allowance used before routing.
+    with _MODEL_LOCK:
+        if value >= _AUTO_INPUT_LIMIT:
+            return
+        _AUTO_INPUT_LIMIT = int(value)
+        if "auto" in _CATALOG:
+            entry = _CATALOG["auto"]
+            entry["max_input_tokens"] = _AUTO_INPUT_LIMIT
+            _register_catalog_model(entry)
+
+
+async def _refresh_auto_input_limit(session) -> None:
+    from copilot.rpc import MetadataContextInfoRequest
+
+    result = await session.rpc.metadata.context_info(
+        MetadataContextInfoRequest(output_token_limit=0, prompt_token_limit=0),
+    )
+    if result.context_info is None:
+        raise CopilotError(503, "Copilot did not report its effective Auto input-token limit.")
+    limit = result.context_info.prompt_token_limit
+    if limit is None:
+        raise CopilotError(503, "Copilot did not report its effective Auto input-token limit.")
+    _record_auto_input_limit(limit)
+
+
 async def _catalog(client) -> list[dict]:
     models = await client.list_models()
     for model in models:
         limits = model.capabilities.limits
         supports = model.capabilities.supports
+        if model.id == "auto" and limits:
+            _record_auto_input_limit(limits.max_prompt_tokens or limits.max_context_window_tokens)
         _CATALOG[model.id] = {
             "id": model.id, "name": model.name,
             "reasoning_efforts": model.supported_reasoning_efforts or [],
             "supports_reasoning_effort": supports.reasoning_effort if supports else None,
             "supports_tool_calls": supports.tool_calls if supports else None,
-            "max_input_tokens": (limits.max_prompt_tokens or limits.max_context_window_tokens) if limits else None,
+            "max_input_tokens": context_limit("copilot/auto") if model.id == "auto" else (
+                (limits.max_prompt_tokens or limits.max_context_window_tokens) if limits else None
+            ),
             "max_output_tokens": limits.max_output_tokens if limits else None,
             "policy": model.policy.to_dict() if model.policy else None,
         }
         entry = _CATALOG[model.id]
-        litellm.register_model({f"copilot/{model.id}": {
-            "litellm_provider": "copilot", "mode": "chat",
-            "max_input_tokens": entry["max_input_tokens"],
-            "max_output_tokens": entry["max_output_tokens"],
-            "supports_function_calling": entry["supports_tool_calls"] is not False,
-            "supports_parallel_function_calling": entry["supports_tool_calls"] is not False,
-            "supports_reasoning": entry["supports_reasoning_effort"] is not False and bool(model.supported_reasoning_efforts),
-        }})
+        _register_catalog_model(entry)
     return [_CATALOG[model.id] for model in models]
 
 
@@ -205,23 +268,34 @@ async def _default_model(client, directory: str) -> str | None:
         return _DEFAULT_MODEL
 
 
-async def _inspect() -> dict:
+async def _inspect(profile: str | None = None) -> dict:
     async with asyncio.timeout(180), _client() as (client, directory):
         models = await _catalog(client)
+        if any(model["id"] == "auto" for model in models):
+            async with _session(
+                client, **_session_options(directory), model="auto",
+                github={"capi": {"auto_tier": auto_tier(profile)}},
+                tools={"available_tools": []},
+            ) as session:
+                await _refresh_auto_input_limit(session)
         default = await _default_model(client, directory)
         return {"default_model": default, "models": models}
 
 
-def inspect_models() -> dict:
+def inspect_models(*, profile: str | None = None) -> dict:
     """Checks authentication and discovers models without sending an inference."""
-    return _sync(_inspect())
+    return _sync(_inspect(profile))
 
 
 def resolve_model(model: str) -> str:
     if model == "copilot/default":
-        return f"copilot/{_DEFAULT_MODEL}" if _DEFAULT_MODEL else model
+        model = f"copilot/{_DEFAULT_MODEL}" if _DEFAULT_MODEL else model
+    if model == "copilot/fusion":
+        model = "copilot/auto"
     if not model.removeprefix("copilot/").strip():
         raise ValueError("Select copilot/default or copilot/<model-id>.")
+    if model in ("copilot/auto", "copilot/default"):
+        auto_tier()
     return model
 
 
@@ -336,6 +410,7 @@ async def _request(model: str, messages: list, params: dict, timeout: float, emi
         tools = []
     schema = _response_schema(params.pop("response_format", None))
     effort = params.pop("reasoning_effort", None)
+    profile = params.pop("_mantis_auto_tier", None)
     reasoning_hint = params.pop("_mantis_reasoning_hint", False)
     choice = params.pop("tool_choice", None)
     parallel = params.pop("parallel_tool_calls", True)
@@ -371,9 +446,11 @@ async def _request(model: str, messages: list, params: dict, timeout: float, emi
     usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     cached = 0
     reasoning = 0
-    actual_model = model.removeprefix("copilot/")
+    selected_model = resolve_model(f"copilot/{model.removeprefix('copilot/')}")
+    actual_model = selected_model.removeprefix("copilot/")
     if actual_model == "default" and _DEFAULT_MODEL:
         actual_model = _DEFAULT_MODEL
+    using_auto = False
     turns = 0
     usage_calls = 0
     attempted = False
@@ -390,7 +467,9 @@ async def _request(model: str, messages: list, params: dict, timeout: float, emi
             seen_events.add(identity)
         kind = str(getattr(event.type, "value", event.type))
         data = event.data
-        if kind == "assistant.usage":
+        if kind == "session.usage_info" and using_auto:
+            _record_auto_input_limit(getattr(data, "token_limit", None))
+        elif kind == "assistant.usage":
             usage_calls += 1
             inputs = max(0, int(data.input_tokens or 0))
             outputs = max(0, int(data.output_tokens or 0))
@@ -401,6 +480,8 @@ async def _request(model: str, messages: list, params: dict, timeout: float, emi
             reasoning += min(outputs, max(0, int(getattr(data, "reasoning_tokens", 0) or 0)))
             if not getattr(event, "agent_id", None):
                 actual_model = data.model or actual_model
+                if using_auto:
+                    _record_auto_input_limit(getattr(data, "max_prompt_tokens", None))
         elif kind == "assistant.message_delta" and not getattr(event, "agent_id", None):
             text_deltas.append(data.delta_content)
             if emit is not None:
@@ -419,6 +500,9 @@ async def _request(model: str, messages: list, params: dict, timeout: float, emi
         async with asyncio.timeout(timeout), _client() as (client, directory):
             if actual_model == "default":
                 actual_model = await _default_model(client, directory) or "default"
+            if actual_model == "fusion":
+                actual_model = "auto"
+            using_auto = actual_model == "auto"
             if actual_model not in _CATALOG:
                 await _catalog(client)
             if actual_model != "default" and actual_model not in _CATALOG:
@@ -448,8 +532,18 @@ async def _request(model: str, messages: list, params: dict, timeout: float, emi
                 tools={"definitions": definitions, "available_tools": allowed},
                 inference={"reasoning_effort": effort, "allow_multiple_tool_calls": parallel},
                 events={"streaming": emit is not None},
+                **({"github": {"capi": {"auto_tier": auto_tier(profile)}}} if using_auto else {}),
             ) as session:
                 session.on(observe)
+                if using_auto:
+                    from core.config import enforce_context_budget
+
+                    await _refresh_auto_input_limit(session)
+                    enforce_context_budget(
+                        "copilot/auto",
+                        [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                        tools,
+                    )
                 try:
                     attempted = True
                     reply = await session.send_and_wait(
@@ -612,6 +706,8 @@ def _request_params(optional_params, kwargs) -> dict:
     metadata = (kwargs.get("litellm_params") or {}).get("metadata") or {}
     if metadata.get("mantis_copilot_reasoning_hint"):
         params["_mantis_reasoning_hint"] = True
+    if "mantis_copilot_auto_tier" in metadata:
+        params["_mantis_auto_tier"] = metadata["mantis_copilot_auto_tier"]
     return params
 
 

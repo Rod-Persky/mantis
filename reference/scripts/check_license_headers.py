@@ -15,8 +15,7 @@
 
 """Checks that every code file carries the Apache-2.0 license header.
 
-Shared by tests/test_license_headers.py and the pre-commit hook so there is
-one definition of "code file" and one definition of "the header".
+Used by tests/test_license_headers.py so the script and tests share the same definitions of source files and license headers.
 
 Usage: python3 reference/scripts/check_license_headers.py [--list]
 Exit 0 when every file complies; 1 otherwise, printing the offenders.

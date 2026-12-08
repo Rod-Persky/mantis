@@ -254,10 +254,7 @@ that itself contains very strong monitoring to look for escape attempts.
 
 ## License
 
-Mantis is licensed under the [Apache License, Version 2.0](LICENSE). Every
-Python and shell file carries the license header;
-`reference/scripts/check_license_headers.py` (run by `pre-commit` and the test
-suite) keeps it that way.
+Mantis is licensed under the [Apache License, Version 2.0](LICENSE). Every Python and shell file carries the license header; `reference/scripts/check_license_headers.py`, also used by the test suite, keeps it that way.
 
 ## Disclaimers
 

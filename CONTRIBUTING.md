@@ -50,20 +50,13 @@ information on using pull requests.
 Before opening a pull request, please make sure the repository's offline checks
 pass:
 
-1. Run pre-commit hooks (formats Markdown with pinned `mdformat` and verifies
-   Apache-2.0 license headers on all `.py` and `.sh` files):
-
-   ```bash
-   pre-commit run --all-files
-   ```
-
-2. Verify skill integrity:
+1. Verify skill integrity:
 
    ```bash
    python3 test_skills_integrity.py
    ```
 
-3. Run the reference harness unit and security mutation tests (with Python 3.13
+2. Run the reference harness unit and security mutation tests (with Python 3.13
    and `reference/requirements.txt` installed):
 
    ```bash
@@ -72,5 +65,4 @@ pass:
    python3 scripts/mutation_test.py --jobs 4
    ```
 
-New `.py` and `.sh` files must include the standard Apache-2.0 license header
-(`Copyright <YYYY> Google LLC`), which `pre-commit` verifies automatically.
+New `.py` and `.sh` files must include the standard Apache-2.0 license header (`Copyright <YYYY> Google LLC`), which the license-header tests verify.

@@ -111,6 +111,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--api-base", type=str, help="Custom LLM API Base URL for OpenAI-compatible models")
     parser.add_argument(
+        "--copilot-auto-tier",
+        choices=["efficiency", "balance", "intelligence"],
+        help="Copilot Auto/Fusion routing profile (default: environment, saved config, then balance)",
+    )
+    parser.add_argument(
         "--reasoning-effort",
         type=str,
         choices=["low", "medium", "high", "xhigh", "max"],
@@ -560,10 +565,19 @@ def run_launch(
     max_input_tokens: Optional[int] = None,
     no_memory: bool = False,
     intra_run_learning: bool = False,
+    copilot_auto_tier: Optional[str] = None,
 ) -> int:
     """Core launch workflow: auto-configures, preflights, and executes the Mantis pipeline."""
     if flex:
         os.environ["VERTEX_FLEX"] = "1"
+    if copilot_auto_tier is not None:
+        from core.copilot_provider import auto_tier
+
+        try:
+            os.environ["MANTIS_COPILOT_AUTO_TIER"] = auto_tier(copilot_auto_tier)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return EXIT_USAGE
     if max_input_tokens is not None and max_input_tokens > 0:
         os.environ["MANTIS_MAX_INPUT_TOKENS"] = str(int(max_input_tokens))
 
@@ -623,6 +637,8 @@ def run_launch(
             overrides["api_base"] = api_base
         if reasoning_effort:
             overrides["reasoning_effort"] = reasoning_effort
+        if copilot_auto_tier is not None:
+            overrides["copilot_auto_tier"] = copilot_auto_tier
         if timeout is not None:
             overrides["timeout"] = timeout
         if db_path:
@@ -780,6 +796,8 @@ def run_launch(
         overrides["api_base"] = api_base
     if reasoning_effort:
         overrides["reasoning_effort"] = reasoning_effort
+    if copilot_auto_tier is not None:
+        overrides["copilot_auto_tier"] = copilot_auto_tier
     if timeout is not None:
         overrides["timeout"] = timeout
     if db_path:
@@ -1060,6 +1078,7 @@ def main() -> int:
             model=args.model,
             api_base=args.api_base,
             reasoning_effort=args.reasoning_effort,
+            copilot_auto_tier=args.copilot_auto_tier,
             timeout=args.timeout,
             db_path=args.db,
             flex=args.flex,
